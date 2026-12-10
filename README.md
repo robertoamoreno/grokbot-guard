@@ -184,6 +184,8 @@ See [`.env.example`](.env.example) for full documentation. Common knobs:
 | `TOTAL_DEADLINE_MS` / `DECISION_TIMEOUT_MS` / `LLM_TIMEOUT_MS` | `4600` / `3000` / `2500` | Latency budgets inside Cursor's `5,000 ms` timeout |
 | `FAILURE_MODE` | `http_503` | Stage 1 outage behavior (`http_503` or `fail_open_allow`) |
 | `LOG_LEVEL` / `LOG_FORMAT` / `LOG_FILE` | `info` / `json` / unset | Log verbosity, formatting (`json`, `pretty`, `text`), and optional file output |
+| `CONSOLE_LOG_FORMAT` | `auto` | Stdout format (`auto` = `text` on interactive TTYs, `LOG_FORMAT` otherwise; `LOG_FILE` always uses `LOG_FORMAT`) |
+| `STARTUP_BANNER` / `STARTUP_PREFLIGHT` | `auto` / `true` | Render startup status banner on TTY and probe LiteLLM Gateway + Stage 1/2 models on boot (`STARTUP_PREFLIGHT_TIMEOUT_MS=3500`) |
 | `LOG_FRAME_CONTENT` / `LOG_DECISION_SCORES` | `off` / `true` | Prompt logging (`off`, `denied_only`, `inspected`, `raw`) & score telemetry |
 
 ---

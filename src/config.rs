@@ -101,6 +101,51 @@ impl LogFormat {
             }),
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Pretty => "pretty",
+            Self::Text => "text",
+        }
+    }
+}
+
+pub fn parse_console_log_format(raw: &str) -> Result<Option<LogFormat>, ConfigError> {
+    if raw.trim().eq_ignore_ascii_case("auto") {
+        Ok(None)
+    } else {
+        LogFormat::parse(raw).map(Some).map_err(|err| match err {
+            ConfigError::Invalid { reason, .. } => ConfigError::Invalid {
+                field: "CONSOLE_LOG_FORMAT".to_string(),
+                reason: format!("{reason} or auto"),
+            },
+            other => other,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupBannerMode {
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
+impl StartupBannerMode {
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "true" | "1" | "yes" | "always" | "on" => Ok(Self::Always),
+            "false" | "0" | "no" | "off" | "none" => Ok(Self::Off),
+            other => Err(ConfigError::Invalid {
+                field: "STARTUP_BANNER".to_string(),
+                reason: format!("unsupported startup_banner '{other}', expected auto|always|off"),
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -569,9 +614,13 @@ pub struct AppConfig {
     pub log_decision_scores: bool,
     pub log_level: String,
     pub log_format: LogFormat,
+    pub console_log_format: Option<LogFormat>,
     pub log_frame_content: LogFrameContent,
     pub log_frame_max_chars: usize,
     pub log_file: Option<String>,
+    pub startup_banner: StartupBannerMode,
+    pub startup_preflight: bool,
+    pub startup_preflight_timeout_ms: u64,
     pub connect_timeout_ms: u64,
     pub decision_max_retries: usize,
     pub total_deadline_ms: u64,
@@ -691,9 +740,17 @@ impl AppConfig {
             Some(v) => LogFormat::parse(&v)?,
             None => LogFormat::Json,
         };
+        let console_log_format = match env_opt("CONSOLE_LOG_FORMAT") {
+            Some(v) => parse_console_log_format(&v)?,
+            None => None,
+        };
         let log_frame_content = match env_opt("LOG_FRAME_CONTENT") {
             Some(v) => LogFrameContent::parse(&v)?,
             None => LogFrameContent::Off,
+        };
+        let startup_banner = match env_opt("STARTUP_BANNER") {
+            Some(v) => StartupBannerMode::parse(&v)?,
+            None => StartupBannerMode::Auto,
         };
 
         let config = Self {
@@ -718,9 +775,13 @@ impl AppConfig {
             log_decision_scores: parse_env_bool("LOG_DECISION_SCORES", true)?,
             log_level,
             log_format,
+            console_log_format,
             log_frame_content,
             log_frame_max_chars: parse_env_usize("LOG_FRAME_MAX_CHARS", 4000)?,
             log_file: env_opt("LOG_FILE"),
+            startup_banner,
+            startup_preflight: parse_env_bool("STARTUP_PREFLIGHT", true)?,
+            startup_preflight_timeout_ms: parse_env_u64("STARTUP_PREFLIGHT_TIMEOUT_MS", 3500)?,
             connect_timeout_ms: parse_env_u64("LITELLM_CONNECT_TIMEOUT_MS", 2500)?,
             decision_max_retries: parse_env_usize("DECISION_MAX_RETRIES", 1)?,
             total_deadline_ms: parse_env_u64("TOTAL_DEADLINE_MS", 4600)?,
@@ -935,5 +996,30 @@ mod tests {
         );
         assert_eq!(LogFrameContent::parse("raw").unwrap(), LogFrameContent::Raw);
         assert!(LogFrameContent::parse("invalid").is_err());
+
+        assert_eq!(parse_console_log_format("auto").unwrap(), None);
+        assert_eq!(
+            parse_console_log_format("text").unwrap(),
+            Some(LogFormat::Text)
+        );
+        assert!(parse_console_log_format("yaml").is_err());
+
+        assert_eq!(
+            StartupBannerMode::parse("auto").unwrap(),
+            StartupBannerMode::Auto
+        );
+        assert_eq!(
+            StartupBannerMode::parse("always").unwrap(),
+            StartupBannerMode::Always
+        );
+        assert_eq!(
+            StartupBannerMode::parse("true").unwrap(),
+            StartupBannerMode::Always
+        );
+        assert_eq!(
+            StartupBannerMode::parse("off").unwrap(),
+            StartupBannerMode::Off
+        );
+        assert!(StartupBannerMode::parse("maybe").is_err());
     }
 }

@@ -4,5 +4,6 @@ pub mod frames;
 pub mod litellm;
 pub mod policy;
 pub mod routes;
+pub mod startup;
 pub mod validators;
 pub mod webhook;

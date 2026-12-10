@@ -1,4 +1,5 @@
 use std::fs::OpenOptions;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -8,10 +9,11 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
-use grokbot_guard::config::{AppConfig, LogFormat};
+use grokbot_guard::config::{AppConfig, LogFormat, StartupBannerMode};
 use grokbot_guard::litellm::LiteLlmClient;
 use grokbot_guard::policy::PolicyEngine;
 use grokbot_guard::routes::{AppState, build_router};
+use grokbot_guard::startup::{render_startup_banner, run_preflight_checks};
 use grokbot_guard::webhook::WebhookVerifier;
 
 #[tokio::main]
@@ -26,7 +28,14 @@ async fn main() {
         }
     };
 
-    if let Err(err) = init_logging(&config) {
+    let stdout_is_tty = std::io::stdout().is_terminal();
+    let effective_console_format = config.console_log_format.unwrap_or(if stdout_is_tty {
+        LogFormat::Text
+    } else {
+        config.log_format
+    });
+
+    if let Err(err) = init_logging(&config, effective_console_format, stdout_is_tty) {
         eprintln!("failed to initialize logging: {err}");
         std::process::exit(1);
     }
@@ -55,7 +64,7 @@ async fn main() {
         }
     };
 
-    let engine = PolicyEngine::new(Arc::clone(&config), litellm);
+    let engine = PolicyEngine::new(Arc::clone(&config), litellm.clone());
     let state = AppState::new(Arc::clone(&config), verifier, engine);
     let app = build_router(state);
 
@@ -66,6 +75,31 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    let bound_addr = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| config.bind_addr.clone());
+
+    let preflight = run_preflight_checks(&config, &litellm, &bound_addr).await;
+
+    let show_banner = match config.startup_banner {
+        StartupBannerMode::Always => true,
+        StartupBannerMode::Off => false,
+        StartupBannerMode::Auto => stdout_is_tty || std::io::stderr().is_terminal(),
+    };
+
+    if show_banner {
+        let use_color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let banner = render_startup_banner(
+            &config,
+            &bound_addr,
+            effective_console_format,
+            &preflight,
+            use_color,
+        );
+        eprintln!("{banner}");
+    }
 
     let static_rules = if config.enable_static_patterns {
         config.compiled_policy.enabled_static_patterns.len()
@@ -80,7 +114,7 @@ async fn main() {
         .count();
 
     info!(
-        bind_addr = %config.bind_addr,
+        bind_addr = %bound_addr,
         decision_provider = config.decision_provider.as_str(),
         decision_model = config.decision_models.model_for(config.decision_provider),
         llm_escalation_enabled = config.llm_escalation_enabled,
@@ -89,9 +123,11 @@ async fn main() {
         decision_rules,
         policy_reload_interval_secs = config.policy_reload_interval_secs,
         log_level = %config.log_level,
+        console_log_format = effective_console_format.as_str(),
         log_frame_content = config.log_frame_content.as_str(),
         log_file = config.log_file.as_deref().unwrap_or("-"),
         skip_tool_results = config.policy.skip_tool_results,
+        preflight_warnings = preflight.warning_count(),
         "grokbot-guard server listening"
     );
 
@@ -104,7 +140,11 @@ async fn main() {
     }
 }
 
-fn init_logging(config: &AppConfig) -> Result<(), String> {
+fn init_logging(
+    config: &AppConfig,
+    effective_console_format: LogFormat,
+    stdout_is_tty: bool,
+) -> Result<(), String> {
     type FilteredReg = tracing_subscriber::layer::Layered<EnvFilter, Registry>;
 
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -116,11 +156,22 @@ fn init_logging(config: &AppConfig) -> Result<(), String> {
     });
 
     let mut layers: Vec<Box<dyn Layer<FilteredReg> + Send + Sync>> = Vec::new();
+    let stdout_ansi = stdout_is_tty && std::env::var_os("NO_COLOR").is_none();
 
-    let stdout_layer: Box<dyn Layer<FilteredReg> + Send + Sync> = match config.log_format {
-        LogFormat::Json => tracing_subscriber::fmt::layer().json().boxed(),
-        LogFormat::Pretty => tracing_subscriber::fmt::layer().pretty().boxed(),
-        LogFormat::Text => tracing_subscriber::fmt::layer().compact().boxed(),
+    let stdout_layer: Box<dyn Layer<FilteredReg> + Send + Sync> = match effective_console_format {
+        LogFormat::Json => tracing_subscriber::fmt::layer()
+            .json()
+            .with_ansi(stdout_ansi)
+            .boxed(),
+        LogFormat::Pretty => tracing_subscriber::fmt::layer()
+            .pretty()
+            .with_ansi(stdout_ansi)
+            .boxed(),
+        LogFormat::Text => tracing_subscriber::fmt::layer()
+            .compact()
+            .with_ansi(stdout_ansi)
+            .with_target(false)
+            .boxed(),
     };
     layers.push(stdout_layer);
 

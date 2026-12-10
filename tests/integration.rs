@@ -12,12 +12,13 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use grokbot_guard::config::{
     AppConfig, CompiledPolicy, DecisionModels, DecisionProvider, FailureMode, LlmFailureFallback,
-    LogFormat, LogFrameContent, PolicyConfig,
+    LogFormat, LogFrameContent, PolicyConfig, StartupBannerMode,
 };
 use grokbot_guard::frames::{InferenceHookFrame, VerdictAction};
 use grokbot_guard::litellm::LiteLlmClient;
 use grokbot_guard::policy::PolicyEngine;
 use grokbot_guard::routes::{AppState, build_router};
+use grokbot_guard::startup::{CheckStatus, render_startup_banner, run_preflight_checks};
 use grokbot_guard::webhook::{WebhookVerifier, sign_standard_webhook};
 
 const PRIMARY_SECRET: &str = "whsec_dGVzdC1wcmltYXJ5LXNlY3JldC0xMjM0NTY=";
@@ -53,9 +54,13 @@ fn test_config(
         log_decision_scores: true,
         log_level: "info".to_string(),
         log_format: LogFormat::Json,
+        console_log_format: None,
         log_frame_content: LogFrameContent::Off,
         log_frame_max_chars: 4000,
         log_file: None,
+        startup_banner: StartupBannerMode::Off,
+        startup_preflight: false,
+        startup_preflight_timeout_ms: 1000,
         connect_timeout_ms: 2500,
         decision_max_retries: 0,
         total_deadline_ms: 4600,
@@ -1097,4 +1102,99 @@ deny_reason = "Secret blocked."
     assert_eq!(r3["reference_id"], "static:custom_token");
 
     let _ = std::fs::remove_file(&temp_path);
+}
+
+#[tokio::test]
+async fn startup_preflight_checks_and_banner_report_pass_and_warn() {
+    // 1. Healthy LiteLLM mock: /health/liveliness, /v1/decisions, /v1/chat/completions -> all Pass
+    let healthy_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health/liveliness"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&healthy_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/decisions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt-6-luna",
+            "answers": [{"type": "predicate", "name": "startup_preflight", "probability": 0.01}]
+        })))
+        .mount(&healthy_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"content": "{\"action\":\"allow\",\"policy_id\":null,\"deny_reason\":null}"}}]
+        })))
+        .mount(&healthy_mock)
+        .await;
+
+    let mut cfg = test_config(
+        healthy_mock.uri(),
+        DecisionProvider::OpenAi,
+        vec![],
+        FailureMode::Http503,
+    );
+    cfg.startup_preflight = true;
+    cfg.startup_banner = StartupBannerMode::Always;
+    let litellm = LiteLlmClient::new(
+        cfg.litellm_base_url.clone(),
+        cfg.litellm_api_key.clone(),
+        cfg.connect_timeout_ms,
+    )
+    .unwrap();
+
+    let report = run_preflight_checks(&cfg, &litellm, "127.0.0.1:8080").await;
+    assert_eq!(report.warning_count(), 0);
+    assert!(report.checks.iter().all(|c| c.status == CheckStatus::Pass));
+
+    let banner = render_startup_banner(&cfg, "127.0.0.1:8080", LogFormat::Text, &report, false);
+    assert!(banner.contains("grokbot-guard v"));
+    assert!(banner.contains("POST /v1/hooks/grokbot"));
+    assert!(banner.contains("Stage 1 Decisions"));
+    assert!(banner.contains("Stage 2 LLM Judge"));
+    assert!(!banner.contains("sk-litellm-test"));
+    assert!(!banner.contains("whsec_"));
+
+    // 2. Stage 1 returns 403 -> non-fatal Warn on Stage 1 Decisions
+    let warn_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health/liveliness"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&warn_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/decisions"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("model not allowed"))
+        .mount(&warn_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"content": "{\"action\":\"allow\",\"policy_id\":null,\"deny_reason\":null}"}}]
+        })))
+        .mount(&warn_mock)
+        .await;
+
+    let mut warn_cfg = test_config(
+        warn_mock.uri(),
+        DecisionProvider::OpenAi,
+        vec![],
+        FailureMode::Http503,
+    );
+    warn_cfg.startup_preflight = true;
+    let warn_litellm = LiteLlmClient::new(
+        warn_cfg.litellm_base_url.clone(),
+        warn_cfg.litellm_api_key.clone(),
+        warn_cfg.connect_timeout_ms,
+    )
+    .unwrap();
+    let warn_report = run_preflight_checks(&warn_cfg, &warn_litellm, "127.0.0.1:8080").await;
+    assert_eq!(warn_report.warning_count(), 1);
+    let stage1_row = warn_report
+        .checks
+        .iter()
+        .find(|c| c.name == "Stage 1 Decisions")
+        .unwrap();
+    assert_eq!(stage1_row.status, CheckStatus::Warn);
 }
