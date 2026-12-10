@@ -90,10 +90,7 @@ fn validate_us_ssn(matched: &str) -> bool {
         + u16::from(digits[7]) * 10
         + u16::from(digits[8]);
 
-    if area == 0 || area == 666 || area >= 900 || group == 0 || serial == 0 {
-        return false;
-    }
-    true
+    area != 0 && area != 666 && area < 900 && group != 0 && serial != 0
 }
 
 fn validate_us_aba_routing(matched: &str) -> bool {
