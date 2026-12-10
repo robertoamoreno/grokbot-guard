@@ -1,0 +1,38 @@
+# Example LiteLLM Proxy configuration supporting Google, TypeSafe, and OpenAI Decision APIs
+# plus a Stage 2 chat judge model.
+# Requires LiteLLM >= v1.111.0 (or >= v1.113.0 for latest TypeSafe unified routes).
+
+model_list:
+  # Google Gemini Decision 1
+  - model_name: gemini/gemini-decision-1
+    litellm_params:
+      model: gemini/gemini-decision-1
+      api_key: os.environ/GEMINI_API_KEY
+    model_info:
+      mode: decisions
+
+  # TypeSafe Jev
+  - model_name: typesafe/jev-latest
+    litellm_params:
+      model: typesafe/jev-latest
+      api_key: os.environ/TYPESAFE_API_KEY
+    model_info:
+      mode: decisions
+
+  # OpenAI GPT-6 Luna
+  - model_name: openai/gpt-6-luna
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      mode: decisions
+
+  # Stage 2 Gray-Zone LLM Escalation Judge
+  - model_name: gpt-4.1-mini
+    litellm_params:
+      model: openai/gpt-4.1-mini
+      api_key: os.environ/OPENAI_API_KEY
+
+litellm_settings:
+  # Recommended if fallback providers differ on optional fields like safety_identifier
+  drop_params: true

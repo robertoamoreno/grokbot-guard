@@ -1,0 +1,9 @@
+# Copy to cloudflared.yml and fill in your Cloudflare Tunnel ID and credentials path.
+# Requires a single-level subdomain covered by your Cloudflare Universal SSL cert.
+tunnel: <your-tunnel-name-or-id>
+credentials-file: /path/to/.cloudflared/<tunnel-uuid>.json
+
+ingress:
+  - hostname: grok-hook.example.com
+    service: http://127.0.0.1:8080
+  - service: http_status:404

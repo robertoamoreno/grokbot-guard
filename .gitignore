@@ -1,0 +1,10 @@
+/target
+/logs
+*.log
+.env
+.env.*
+!.env.example
+.litellm
+cloudflared.yml
+**/*.rs.bk
+.DS_Store
